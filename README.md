@@ -4,7 +4,7 @@ Perl::Critic::Policy::ProhibitUnusedImports - An import nobody uses is a depende
 
 # VERSION
 
-version 1.003
+version 1.004
 
 # Perl::Critic::Policy::ProhibitUnusedImports
 
@@ -31,6 +31,13 @@ document:
 
     Whatever `@EXPORT` says, if the module can be loaded and says anything.  With
     an empty `@EXPORT` this is the same case as the next one.
+
+- `use Module qw{-option};`
+
+    A list of options only, each with a leading `-`, such as
+    `use English qw{-no_match_vars};`.  The options change how the module imports
+    its defaults, so this is the case above.  An option beside a name or a tag
+    imports nothing of its own.
 
 - `use Module ();`
 
@@ -109,38 +116,79 @@ unknown and the `use Module;` case is skipped rather than guessed at.
 
 `allow`, the modules that are never reported, added to the built-in list.
 
+Returns a list of HashRef, one for each parameter.
+
+```perl
+my @parameters = $policy->supported_parameters();
+```
+
 ### initialize\_if\_enabled
 
 Folds the built-in exemptions back into whatever `allow` was configured with,
 so a user's list adds to the defaults instead of replacing them.
 
+Returns Bool, what [Perl::Critic::Policy](https://metacpan.org/pod/Perl%3A%3ACritic%3A%3APolicy) returns: true to keep the policy.
+
+```perl
+my $enabled = $policy->initialize_if_enabled($config);
+```
+
 ### default\_severity
 
-SEVERITY\_LOW
+Low: an import that nothing uses costs a load and a reader, and breaks nothing.
+
+Returns Int, the severity.
+
+```perl
+my $severity = $policy->default_severity();
+```
 
 ### default\_themes
 
-maintenance, performance
+`maintenance` and `performance`.
+
+Returns a list of Str, the themes.
+
+```perl
+my @themes = $policy->default_themes();
+```
 
 ### applies\_to
 
-PPI::Statement::Include
+PPI::Statement::Include, the statement of a `use`.
+
+Returns Str, the class of PPI element that ["violates"](#violates) gets.
+
+```perl
+my $class = $policy->applies_to();
+```
 
 ### is\_safe
 
 False. Reading `@EXPORT` means loading the module, which runs its top-level
 code, so this policy needs `--allow-unsafe`.
 
+Returns Bool, always false.
+
+```perl
+my $safe = $policy->is_safe();
+```
+
 ### violates
 
-Standard [Perl::Critic::Policy](https://metacpan.org/pod/Perl%3A%3ACritic%3A%3APolicy) interface. Returns a violation for a `use`
-whose imports -- or whose own name, when it imports nothing -- appear nowhere
-else in the document.
+A violation for a `use` whose imports appear nowhere else in the document.
+For a `use` that imports nothing, the module's own name must appear.
+
+Returns a Perl::Critic::Violation object, or nothing when the statement passes.
+
+```perl
+my @violations = $policy->violates( $elem, $doc );
+```
 
 # BUGS
 
 Please report any bugs or feature requests on the bugtracker website
-[https://github.com/teodesian/perl-critic-policy-prohibitunusedimports/issues](https://github.com/teodesian/perl-critic-policy-prohibitunusedimports/issues)
+[https://github.com/Troglodyne-Internet-Widgets/perl-critic-policy-prohibitunusedimports/issues](https://github.com/Troglodyne-Internet-Widgets/perl-critic-policy-prohibitunusedimports/issues)
 
 When submitting a bug or request, please include a test-file or a
 patch to an existing test-file that illustrates the bug or desired
@@ -152,9 +200,10 @@ Current Maintainers:
 
 - George S. Baugh <teodesian@gmail.com>
 
-# CONTRIBUTOR
+# CONTRIBUTORS
 
-troglodyne-robot <trogbot@troglodyne.net>
+- troglodyne-bot <troglodyne-bot@users.noreply.github.com>
+- troglodyne-robot <trogbot@troglodyne.net>
 
 # COPYRIGHT AND LICENSE
 

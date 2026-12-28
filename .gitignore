@@ -11,3 +11,4 @@ blib/
 cover_db/
 perl-critic-policy-prohibitunusedimports-*
 .build
+.claude/worktrees/
