@@ -136,27 +136,9 @@ Readonly::Scalar my $DEFAULT_ALLOW => join ' ', qw{
 
 C<allow>, the modules that are never reported, added to the built-in list.
 
-=head3 initialize_if_enabled
+Returns a list of HashRef, one for each parameter.
 
-Folds the built-in exemptions back into whatever C<allow> was configured with,
-so a user's list adds to the defaults instead of replacing them.
-
-=head3 default_severity
-
-SEVERITY_LOW
-
-=head3 default_themes
-
-maintenance, performance
-
-=head3 applies_to
-
-PPI::Statement::Include
-
-=head3 is_safe
-
-False. Reading C<@EXPORT> means loading the module, which runs its top-level
-code, so this policy needs C<--allow-unsafe>.
+    my @parameters = $policy->supported_parameters();
 
 =cut
 
@@ -171,6 +153,17 @@ sub supported_parameters {
     );
 }
 
+=head3 initialize_if_enabled
+
+Folds the built-in exemptions back into whatever C<allow> was configured with,
+so a user's list adds to the defaults instead of replacing them.
+
+Returns Bool, what L<Perl::Critic::Policy> returns: true to keep the policy.
+
+    my $enabled = $policy->initialize_if_enabled($config);
+
+=cut
+
 sub initialize_if_enabled {
     my ( $self, $config ) = @_;
 
@@ -182,16 +175,63 @@ sub initialize_if_enabled {
     return $self->SUPER::initialize_if_enabled($config);
 }
 
+=head3 default_severity
+
+Low: an import that nothing uses costs a load and a reader, and breaks nothing.
+
+Returns Int, the severity.
+
+    my $severity = $policy->default_severity();
+
+=cut
+
 sub default_severity { return $SEVERITY_LOW }
-sub default_themes   { return qw(maintenance performance) }
-sub applies_to       { return 'PPI::Statement::Include' }
-sub is_safe          { return 0 }
+
+=head3 default_themes
+
+C<maintenance> and C<performance>.
+
+Returns a list of Str, the themes.
+
+    my @themes = $policy->default_themes();
+
+=cut
+
+sub default_themes { return qw(maintenance performance) }
+
+=head3 applies_to
+
+PPI::Statement::Include, the statement of a C<use>.
+
+Returns Str, the class of PPI element that L</violates> gets.
+
+    my $class = $policy->applies_to();
+
+=cut
+
+sub applies_to { return 'PPI::Statement::Include' }
+
+=head3 is_safe
+
+False. Reading C<@EXPORT> means loading the module, which runs its top-level
+code, so this policy needs C<--allow-unsafe>.
+
+Returns Bool, always false.
+
+    my $safe = $policy->is_safe();
+
+=cut
+
+sub is_safe { return 0 }
 
 =head3 violates
 
-Standard L<Perl::Critic::Policy> interface. Returns a violation for a C<use>
-whose imports -- or whose own name, when it imports nothing -- appear nowhere
-else in the document.
+A violation for a C<use> whose imports appear nowhere else in the document.
+For a C<use> that imports nothing, the module's own name must appear.
+
+Returns a Perl::Critic::Violation object, or nothing when the statement passes.
+
+    my @violations = $policy->violates( $elem, $doc );
 
 =cut
 
