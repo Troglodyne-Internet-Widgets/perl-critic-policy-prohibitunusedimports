@@ -10,7 +10,7 @@ use 5.014;
 
 use re '/aa';
 
-use List::Util qw{any};
+use List::Util qw{all any};
 use Readonly;
 
 use Perl::Critic::Utils qw{ :severities :classification :ppi };
@@ -41,6 +41,13 @@ Each name in the list has to appear -- as a call, a symbol, or after an C<&>.
 
 Whatever C<@EXPORT> says, if the module can be loaded and says anything.  With
 an empty C<@EXPORT> this is the same case as the next one.
+
+=item C<use Module qw{-option};>
+
+A list of options only, each with a leading C<->, such as
+C<use English qw{-no_match_vars};>.  The options change how the module imports
+its defaults, so this is the case above.  An option beside a name or a tag
+imports nothing of its own.
 
 =item C<use Module ();>
 
@@ -231,6 +238,10 @@ sub _imported_names {
 
     # `use Module ();` -- an explicit empty list imports nothing.
     return () if !@listed && _has_empty_list($elem);
+
+    # A list of options only, such as English's -no_match_vars, changes how
+    # the module imports its defaults, and still imports them.
+    @listed = () if @listed && all { m/\A-/xs } @listed;
 
     if (@listed) {
         my ( @names, @tags );
