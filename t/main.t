@@ -35,6 +35,8 @@ my %prohibited = (
     'default import never used'         => qq{use File::Basename;\nmy \$x = 1;\n},
     'only an option, defaults unused'   => qq{use English qw{-no_match_vars};\nmy \$x = 1;\n},
     'an option and a name, name unused' => qq{use English qw{-no_match_vars \$PROCESS_ID};\nmy \$x = \$BASETIME;\n},
+    'a string in parens, never called'  => qq{use List::Util ('max');\nmy \$x = 1;\n},
+    'quoted words in parens, unused'    => qq{use List::Util (qw(max));\nmy \$x = 1;\n},
 );
 
 foreach my $case ( sort keys %prohibited ) {
@@ -65,6 +67,8 @@ my %allowed = (
     'ampersand call'                  => qq{use List::Util qw{first};\n\&first;\n},
     'import from Exporter'            => qq{use Exporter qw{import};\nour \@EXPORT_OK = qw{f};\n},
     'unimport as well'                => qq{use Exporter qw{import unimport};\nmy \$x = 1;\n},
+    'a string in parens, called'      => qq{use List::Util ('max');\nmax(1);\n},
+    'quoted words in parens, called'  => qq{use List::Util (qw(max));\nmax(1);\n},
 );
 
 foreach my $case ( sort keys %allowed ) {

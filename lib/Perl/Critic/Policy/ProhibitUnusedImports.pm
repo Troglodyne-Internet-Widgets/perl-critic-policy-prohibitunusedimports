@@ -337,10 +337,10 @@ sub _literal_arguments {
             push @args, $token->string();
         }
         elsif ( $token->isa('PPI::Structure::List') ) {
-            foreach my $inner ( $token->find('PPI::Token::Quote') || () ) {
+            foreach my $inner ( @{ $token->find('PPI::Token::Quote') || [] } ) {
                 push @args, $inner->string();
             }
-            foreach my $inner ( $token->find('PPI::Token::QuoteLike::Words') || () ) {
+            foreach my $inner ( @{ $token->find('PPI::Token::QuoteLike::Words') || [] } ) {
                 push @args, $inner->literal();
             }
         }
