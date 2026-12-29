@@ -10,8 +10,13 @@ use 5.014;
 
 use re '/aa';
 
+# It defines the method import::into, so no name below spells the module.
+use Import::Into;    ## no critic (ProhibitUnusedImports)
 use List::Util qw{all any};
+use PPI::Document;
 use Readonly;
+use Scalar::Util   qw{refaddr weaken};
+use Text::Balanced qw{extract_bracketed};
 
 use Perl::Critic::Utils qw{ :severities :classification :ppi };
 use parent              qw{Perl::Critic::Policy};
@@ -36,11 +41,17 @@ document:
 =item C<use Module LIST>
 
 Each name in the list has to appear -- as a call, a symbol, or after an C<&>.
+A name counts in the code that PPI leaves inside a token, too: the
+replacement of an C<s///e>, and a C<@{[ ]}> or C<${\ }> block in an
+interpolating string.
 
 =item C<use Module;>
 
-Whatever C<@EXPORT> says, if the module can be loaded and says anything.  With
-an empty C<@EXPORT> this is the same case as the next one.
+Whatever C<@EXPORT> says, if the module can be loaded and says anything.  A
+module with an C<import> of its own and an empty C<@EXPORT>, as Sub::Exporter
+and Moose make them, is imported into a package of the policy's, and the names
+that the import puts there are its defaults.  With no default at all this is
+the same case as the next one.
 
 =item C<use Module qw{-option};>
 
@@ -113,10 +124,12 @@ Modules exporting into a namespace this file only reaches at runtime -- a
 symbolic call, a string C<eval>, an C<AUTOLOAD> -- read as unused, because the
 source does not say otherwise. Add them to C<allow>.
 
-Loading the module to read its C<@EXPORT> means running its top-level code, so
-this policy is unsafe by Perl::Critic's definition and needs
-C<--allow-unsafe>. When the module will not load, its default exports are
-unknown and the C<use Module;> case is skipped rather than guessed at.
+Loading the module to read its C<@EXPORT> means running its top-level code,
+and a module with an C<import> of its own also has that C<import> run once in
+the process.  So this policy is unsafe by Perl::Critic's definition and needs
+C<--allow-unsafe>. When the module will not load, or its C<import> dies, its
+default exports are unknown and the C<use Module;> case is skipped rather than
+guessed at.
 
 =cut
 
@@ -128,6 +141,15 @@ Readonly::Scalar my $DEFAULT_ALLOW => join ' ', qw{
   vars subs overload open integer bytes locale sigtrap version experimental
   Filter::Simple Carp::Always FindBin::libs Test::NoWarnings
   Test2::Plugin::NoWarnings Mojo::Base
+};
+
+Readonly::Array my @INTERPOLATING => qw{
+  PPI::Token::Quote::Double
+  PPI::Token::Quote::Interpolate
+  PPI::Token::QuoteLike::Backtick
+  PPI::Token::QuoteLike::Command
+  PPI::Token::QuoteLike::Readline
+  PPI::Token::HereDoc
 };
 
 =head2 METHODS
@@ -252,21 +274,21 @@ sub violates {
 
     # Nothing came in, so the only reason to have loaded it is to name it.
     return $self->violation( $DESC, $EXPL, $elem )
-      if !@imports && !_module_referenced( $document, $elem, $module );
+      if !@imports && !$self->_module_referenced( $document, $elem, $module );
 
     return if !@imports;
 
     # perl calls these when another file uses this package, so no call is written.
     return if any { $_ eq 'import' || $_ eq 'unimport' } @imports;
 
-    my $used = _used_names( $document, $elem );
+    my $used = $self->_used_names( $document, $elem );
     foreach my $name (@imports) {
         return if $used->{$name};
     }
 
     # Nothing it brought in is called anywhere, and it may still be here for
     # its own name's sake.
-    return if _module_referenced( $document, $elem, $module );
+    return if $self->_module_referenced( $document, $elem, $module );
     return $self->violation( $DESC, $EXPL, $elem );
 }
 
@@ -301,8 +323,10 @@ sub _imported_names {
         return map { _strip_sigil($_) } @names;
     }
 
-    # No list at all: whatever @EXPORT says, if it will tell us.
-    return map { _strip_sigil($_) } _default_exports($module);
+    # No list at all: whatever the module imports by default, if it will tell us.
+    my @defaults = _default_exports($module);
+    return (undef) if @defaults && !defined $defaults[0];
+    return map { _strip_sigil($_) } @defaults;
 }
 
 # The names behind an import tag, out of the module's %EXPORT_TAGS.
@@ -359,14 +383,44 @@ sub _has_empty_list {
     return 0;
 }
 
-# Load the module and ask its symbol table, the way Exporter would.
+# What `use Module;` imports: @EXPORT, or what an import of the module's own
+# puts into a package.  A single undef means that nobody can know.
 sub _default_exports {
     my ($module) = @_;
 
-    return () if !_load($module);
+    return (undef) if !_load($module);
 
     my $exports = do { no strict 'refs'; \@{"${module}::EXPORT"} };
-    return @{$exports};
+    return @{$exports} if @{$exports};
+
+    my $import = $module->can('import');
+    return () if !$import;
+    return () if $INC{'Exporter.pm'} && $import == Exporter->can('import');
+
+    return _probed_exports($module);
+}
+
+# The names that the import of the module puts into an empty package.  The
+# import runs once a process for each module, because it can have effects
+# outside that package, such as the metaclass that Moose makes.
+sub _probed_exports {
+    my ($module) = @_;
+
+    state %probed;
+    return @{ $probed{$module} } if $probed{$module};
+
+    my $probe = __PACKAGE__ . "::Probe::$module";
+    my @names = (undef);
+    {
+        local $SIG{__WARN__} = sub { };
+        if ( eval { $module->import::into($probe); 1 } ) {
+            my $stash = do { no strict 'refs'; \%{"${probe}::"} };
+            @names = grep { !m/::\z/xs && $_ ne 'ISA' && $_ ne 'BEGIN' } keys %{$stash};
+        }
+    }
+
+    $probed{$module} = \@names;
+    return @names;
 }
 
 sub _load {
@@ -384,23 +438,21 @@ sub _load {
 
 # Is any name imported by $elem actually used elsewhere in the file?
 sub _used_names {
-    my ( $document, $elem ) = @_;
+    my ( $self, $document, $elem ) = @_;
+
+    my ( $words, $symbols, $interpolated ) = $self->_mentions( $document, $elem );
 
     my %used;
-    foreach my $word ( @{ $document->find('PPI::Token::Word') || [] } ) {
-        next if _inside( $word, $elem );
-        my $name = $word->content();
+    foreach my $name ( @{$words} ) {
         $name =~ s/\A.*:://xs;
         $used{$name} = 1;
     }
-    foreach my $symbol ( @{ $document->find('PPI::Token::Symbol') || [] } ) {
-        next if _inside( $symbol, $elem );
-        my $name = $symbol->symbol();
+    foreach my $name ( @{$symbols} ) {
         $name =~ s/\A[\$\@\%\&\*]//xs;
         $name =~ s/\A.*:://xs;
         $used{$name} = 1;
     }
-    foreach my $name ( _interpolated_names( $document, $elem ) ) {
+    foreach my $name ( @{$interpolated} ) {
         $name =~ s/\A.*:://xs;
         $used{$name} = 1;
     }
@@ -410,67 +462,136 @@ sub _used_names {
 
 # Is the module named anywhere else -- Module::thing, Module->new, $Module::VAR?
 sub _module_referenced {
-    my ( $document, $elem, $module ) = @_;
+    my ( $self, $document, $elem, $module ) = @_;
 
     # Another `use Foo::Bar;` is not a use of Foo.  Without this, one unused
     # import hides behind a sibling whose name happens to start the same way,
     # which is exactly the case this policy exists to find.
+    # A `require Module;` of this module is not one either, but `Module->new`
+    # below it is.
     my %other_modules;
     foreach my $include ( @{ $document->find('PPI::Statement::Include') || [] } ) {
         next if $include == $elem;
         my $name = $include->module();
-        $other_modules{$name} = 1 if ( $name // q{} ) ne q{};
+        $other_modules{$name} = 1 if ( $name // q{} ) ne q{} && $name ne $module;
     }
 
-    foreach my $word ( @{ $document->find('PPI::Token::Word') || [] } ) {
-        next if _inside( $word, $elem );
-        my $content = $word->content();
+    my ( $words, $symbols, $interpolated ) = $self->_mentions( $document, $elem );
+    foreach my $content ( @{$words} ) {
         next     if $other_modules{$content};
         return 1 if $content eq $module || $content =~ m/\A\Q$module\E::/xs;
     }
-    foreach my $symbol ( @{ $document->find('PPI::Token::Symbol') || [] } ) {
-        next     if _inside( $symbol, $elem );
-        return 1 if $symbol->symbol() =~ m/\A[\$\@\%\&\*]\Q$module\E::/xs;
+    foreach my $symbol ( @{$symbols} ) {
+        return 1 if $symbol =~ m/\A[\$\@\%\&\*]\Q$module\E::/xs;
     }
-    foreach my $name ( _interpolated_names( $document, $elem ) ) {
+    foreach my $name ( @{$interpolated} ) {
         return 1 if $name =~ m/\A\Q$module\E::/xs;
     }
 
     return 0;
 }
 
-# Names that only ever appear inside an interpolating string.  PPI hands those
-# back as one token, so "$FindBin::Bin/../lib" contains no Symbol to find and
-# the import that provided it reads as unused.
-sub _interpolated_names {
-    my ( $document, $elem ) = @_;
+# The text of the words, the symbols and the interpolated names outside $elem,
+# as three ArrayRefs.
+sub _mentions {
+    my ( $self, $document, $elem ) = @_;
 
-    my @classes = qw{
-      PPI::Token::Quote::Double
-      PPI::Token::Quote::Interpolate
-      PPI::Token::QuoteLike::Backtick
-      PPI::Token::QuoteLike::Command
-      PPI::Token::QuoteLike::Readline
-      PPI::Token::HereDoc
-    };
+    my $id      = refaddr $elem;
+    my %of_kind = map { $_ => [] } qw{word symbol interpolated};
+    foreach my $mention ( @{ $self->_document_mentions($document) } ) {
+        my ( $kind, $text, $owner ) = @{$mention};
+        push @{ $of_kind{$kind} }, $text if $owner != $id;
+    }
 
-    my @names;
-    foreach my $class (@classes) {
-        foreach my $token ( @{ $document->find($class) || [] } ) {
-            next if _inside( $token, $elem );
-            my $content = $token->can('heredoc') ? join( '', $token->heredoc() ) : $token->content();
-            push @names, $content =~ m/ [\$\@] \{? (\w+ (?: ::\w+ )*) /gxs;
+    return @of_kind{qw{word symbol interpolated}};
+}
+
+# Every mention in the document, each as [kind, text, owner], where owner is
+# the refaddr of the use, no or require statement that holds it, or 0.  The
+# mentions come from the document and from the code that PPI keeps as text in
+# one token: the replacement of an s///e, and a ${ } or @{ } block in an
+# interpolating string, which are parsed in turn.  Words that name the module
+# of a use, a no or a require are left out.
+#
+# Perl::Critic asks about each use statement of one document in a row, so the
+# list for the last document is kept, with a weak reference to the document.
+sub _document_mentions {
+    my ( $self, $document ) = @_;
+
+    my $cache = $self->{_mentions} // {};
+    return $cache->{list} if $cache->{document} && refaddr $cache->{document} == refaddr $document;
+
+    my @mentions;
+    for ( my ( $item, @pending ) = ( [ $document, 0 ] ); $item; $item = shift @pending ) {
+        my ( $node, $outer ) = @{$item};
+
+        foreach my $word ( @{ $node->find('PPI::Token::Word') || [] } ) {
+            next if _names_an_include($word);
+            push @mentions, [ 'word', $word->content(), $outer || _owner($word) ];
+        }
+        foreach my $symbol ( @{ $node->find('PPI::Token::Symbol') || [] } ) {
+            push @mentions, [ 'symbol', $symbol->symbol(), $outer || _owner($symbol) ];
+        }
+        foreach my $code ( _code_in_tokens( $node, $outer, \@mentions ) ) {
+            my ( $text, $owner ) = @{$code};
+            my $fragment = PPI::Document->new( \$text ) or next;
+            push @pending, [ $fragment, $owner ];
         }
     }
 
-    return @names;
+    $self->{_mentions} = { document => $document, list => \@mentions };
+    weaken( $self->{_mentions}{document} );
+    return \@mentions;
 }
 
-sub _inside {
-    my ( $token, $ancestor ) = @_;
+# The code that PPI keeps as text in the tokens of one node, each as
+# [text, owner].  The names that an interpolating string names outside its
+# blocks go onto the mentions as it reads them.  PPI hands a string back as
+# one token, so "$FindBin::Bin/../lib" contains no Symbol to find, and the
+# import that provided it would read as unused.
+sub _code_in_tokens {
+    my ( $node, $outer, $mentions ) = @_;
 
-    for ( my $node = $token; $node; $node = $node->parent() ) {
-        return 1 if $node == $ancestor;
+    my @code;
+    foreach my $substitute ( @{ $node->find('PPI::Token::Regexp::Substitute') || [] } ) {
+        my %modifiers = $substitute->get_modifiers();
+        next if !$modifiers{e};
+        push @code, [ $substitute->get_substitute_string(), $outer || _owner($substitute) ];
+    }
+
+    foreach my $class (@INTERPOLATING) {
+        foreach my $token ( @{ $node->find($class) || [] } ) {
+            my $owner   = $outer || _owner($token);
+            my $content = $token->can('heredoc') ? join( q{}, $token->heredoc() ) : $token->content();
+
+            foreach my $name ( $content =~ m/ [\$\@] \{? (\w+ (?: ::\w+ )*) /gxs ) {
+                push @{$mentions}, [ 'interpolated', $name, $owner ];
+            }
+            while ( $content =~ m/ [\$\@] (?= \{ ) /gxs ) {
+                my ($block) = extract_bracketed( substr( $content, pos $content ), '{}' );
+                push @code, [ substr( $block, 1, -1 ), $owner ] if ( $block // q{} ) ne q{};
+            }
+        }
+    }
+
+    return @code;
+}
+
+# Is the word the module of a use, a no or a require?
+sub _names_an_include {
+    my ($word) = @_;
+
+    my $statement = $word->parent();
+    return 0 if !$statement || !$statement->isa('PPI::Statement::Include');
+    return ( $statement->module() // q{} ) eq $word->content() ? 1 : 0;
+}
+
+# The refaddr of the use, no or require statement that holds the token, or 0.
+sub _owner {
+    my ($token) = @_;
+
+    for ( my $node = $token->parent(); $node; $node = $node->parent() ) {
+        return refaddr $node if $node->isa('PPI::Statement::Include');
     }
     return 0;
 }
