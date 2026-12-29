@@ -7,7 +7,11 @@ use 5.014;
 
 use Test::More;
 
+# t/lib has the fake modules that the policy loads, such as Fake::CustomImport.
+use FindBin::libs;
+
 use Perl::Critic;
+use Perl::Critic::Document;
 
 # -profile => q{} because Perl::Critic otherwise walks up from cwd looking for
 # a .perlcriticrc, finds this dist's own, and runs every policy in it against
@@ -35,6 +39,12 @@ my %prohibited = (
     'default import never used'         => qq{use File::Basename;\nmy \$x = 1;\n},
     'only an option, defaults unused'   => qq{use English qw{-no_match_vars};\nmy \$x = 1;\n},
     'an option and a name, name unused' => qq{use English qw{-no_match_vars \$PROCESS_ID};\nmy \$x = \$BASETIME;\n},
+    'a string in parens, never called'  => qq{use List::Util ('max');\nmy \$x = 1;\n},
+    'quoted words in parens, unused'    => qq{use List::Util (qw(max));\nmy \$x = 1;\n},
+    'only a require of the module'      => qq{use File::Temp ();\nrequire File::Temp;\nmy \$x = 1;\n},
+    'called in an s/// without /e'      => qq{use List::Util qw{max};\n(my \$s = 'a') =~ s/a/max(1)/;\n},
+    'custom import, default unused'     => qq{use Fake::CustomImport;\nmy \$x = 1;\n},
+    'named only in its own use'         => qq{use List::Util qw{max}, max => 1;\nmy \$x = 1;\n},
 );
 
 foreach my $case ( sort keys %prohibited ) {
@@ -65,11 +75,40 @@ my %allowed = (
     'ampersand call'                  => qq{use List::Util qw{first};\n\&first;\n},
     'import from Exporter'            => qq{use Exporter qw{import};\nour \@EXPORT_OK = qw{f};\n},
     'unimport as well'                => qq{use Exporter qw{import unimport};\nmy \$x = 1;\n},
+    'a string in parens, called'      => qq{use List::Util ('max');\nmax(1);\n},
+    'quoted words in parens, called'  => qq{use List::Util (qw(max));\nmax(1);\n},
+    'class call after a require'      => qq{use File::Temp ();\nrequire File::Temp;\nFile::Temp->new;\n},
+    'called in an s///e replacement'  => qq{use List::Util qw{max};\n(my \$s = 'a') =~ s/a/max(1,2)/e;\n},
+    'called in \@{[ ]} in a string'   => qq{use List::Util qw{max};\nprint "\@{[ max(1,2) ]}";\n},
+    'called in \${\\ } in a string'   => qq{use List::Util qw{max};\nprint "\${\\ max(1,2) }";\n},
+    'called in a string in an s///e'  => qq{use List::Util qw{max};\n(my \$s = 'a') =~ s/a/"\@{[ max(1) ]}"/e;\n},
+    'custom import, default called'   => qq{use Fake::CustomImport;\ncustom_default();\n},
+    'custom import that dies'         => qq{use Fake::DyingImport;\nmy \$x = 1;\n},
+    'a module that will not load'     => qq{use Bogus::Not::Installed;\nmy \$x = 1;\n},
 );
 
 foreach my $case ( sort keys %allowed ) {
     is( violations( $allowed{$case} ), 0, "$case is not a violation" );
 }
+
+# The policy keeps what it found in the last document, so a second document
+# alive at the same time must not get the answer of the first.
+subtest 'two documents alive at once' => sub {
+    my ($policy) = $critic->policies();
+    my %documents = (
+        used   => Perl::Critic::Document->new( -source => \qq{use POSIX ();\nPOSIX::floor(1);\n} ),
+        unused => Perl::Critic::Document->new( -source => \qq{use POSIX ();\nmy \$x = 1;\n} ),
+    );
+
+    my %found;
+    foreach my $name (qw{used unused}) {
+        my $document = $documents{$name};
+        my ($include) = @{ $document->find('PPI::Statement::Include') };
+        $found{$name} = () = $policy->violates( $include, $document );
+    }
+
+    is_deeply( \%found, { used => 0, unused => 1 }, 'each document gets its own answer' );
+};
 
 is(
     violations(qq{use FindBin();  ## no critic (ProhibitUnusedImports)\nprint "hi";\n}),

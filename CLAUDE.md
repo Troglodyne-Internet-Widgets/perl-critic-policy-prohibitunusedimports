@@ -8,8 +8,10 @@ a `use` whose imports nothing else in the file uses.  Read
 `lib/Perl/Critic/Policy/ProhibitUnusedImports.pm` first, and then `t/main.t`.
 
 The policy loads each module that it checks, to read its `@EXPORT` and its
-`%EXPORT_TAGS`.  So the policy is unsafe, and each test passes
-`-allow-unsafe`.
+`%EXPORT_TAGS`.  A module with an `import` of its own and no `@EXPORT` gets
+that `import` run into a package of the policy.  So the policy is unsafe, and
+each test passes `-allow-unsafe`.  The fake modules in `t/lib` give the tests
+such an `import` without a prerequisite.
 
 ## Read the code before you change it
 
